@@ -59,7 +59,23 @@ Local builds report `devel` and `unknown` for values that are supplied only by t
 
 ## Install on Fedora
 
-Review the files in `packaging/`, then install the latest GitHub release as root:
+`install.sh` is self-contained: it embeds the udev rule and unit files, so it
+can be piped straight from a forge without a source checkout. The release
+download prefers `curl` and falls back to `wget` automatically.
+
+From GitHub (latest release, as root):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SeasonalNet/aw5d-linux/main/install.sh | sudo sh
+```
+
+From the SeasonalNet Forgejo instance:
+
+```sh
+curl -fsSL https://git.seasonalnet.org/SeasonalNet/aw5d-linux/raw/branch/main/install.sh | sudo sh
+```
+
+Or, from a local checkout, review the files in `packaging/` and run:
 
 ```sh
 sudo sh install.sh
@@ -83,13 +99,50 @@ sudo systemctl restart aw5d.service
 sudo journalctl -u aw5d.service -f
 ```
 
-Uninstall the executable, rule, and unit with:
+### Rootless (user) install
+
+The udev rule grants the active console user access to the device (`TAG+="uaccess"`), so the program can also run as an ordinary user under a systemd user service. Install the user-level copy with:
+
+```sh
+sh install.sh --user
+```
+
+This installs `~/.local/bin/aw5d` and `~/.config/systemd/user/aw5d.service`, seeds `~/.config/aw5d/aw5d.conf` from the embedded sysconfig if absent, and enables/restarts `systemctl --user aw5d.service`. The udev rule needs root to install: if it is not already present, the installer first tries to write it directly when the rules directory is writable, and otherwise offers to install it with `sudo` (prompting on the terminal, so it also works when piped from `curl`/`wget`). It prints the rule path at the end of the install. Declining prints the manual steps and stops.
+
+To run the user service without an active login session, enable lingering:
+
+```sh
+sudo loginctl enable-linger "$USER"
+```
+
+Edit `~/.config/aw5d/aw5d.conf` to add options, then restart:
+
+```sh
+systemctl --user restart aw5d.service
+journalctl --user -u aw5d.service -f
+```
+
+### Uninstall
+
+Remove the system-wide program, rule, and unit with:
 
 ```sh
 sudo sh uninstall.sh
 ```
 
-The uninstaller deliberately preserves the service account and `/etc/sysconfig/aw5d`.
+The default uninstaller deliberately preserves the service account and `/etc/sysconfig/aw5d`.
+
+Remove a rootless user installation with:
+
+```sh
+sh uninstall.sh --user
+```
+
+For a complete removal — system and user installations, configuration, the udev rule, and the `aw5d` account and group — use:
+
+```sh
+sudo sh uninstall.sh --full
+```
 
 ## Options
 

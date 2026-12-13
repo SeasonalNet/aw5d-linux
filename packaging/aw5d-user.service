@@ -1,0 +1,24 @@
+[Unit]
+Description=AW5D CPU telemetry display (user)
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/aw5d/aw5d.conf
+ExecStart=%h/.local/bin/aw5d $AW5D_OPTIONS
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=default.target
