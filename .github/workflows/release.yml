@@ -71,6 +71,7 @@ jobs:
           done
           cd dist/release
           sha256sum aw5d-linux_linux_* >SHA256SUMS
+          printf '%s\n' "$VERSION" >VERSION
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3

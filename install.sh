@@ -3,17 +3,26 @@ set -eu
 
 usage() {
     cat <<'EOF'
-Usage: install.sh [--user]
+Usage: install.sh [--user] [--check] [--print-version]
 
 Install the AW5D telemetry service.
 
 Options:
-  --user      Install for the current user under ~/.local and enable a
-              systemd --user service. Offers to install the udev rule
-              with sudo when it is not already present.
-  -h, --help  Show this help.
+  --user          Install for the current user under ~/.local and enable a
+                  systemd --user service. Offers to install the udev rule
+                  with sudo when it is not already present.
+  --check         Compare the installed version with the latest release
+                  and exit 0 (current), 1 (update available), or 2 (error).
+                  Implies --user when ~/.local/bin/aw5d exists and the
+                  system binary is absent.
+  --print-version Print the installed version string and exit. Implies
+                  --user under the same auto-detection as --check.
+  -h, --help      Show this help.
 
 Without --user the script installs system-wide and must run as root.
+Updating an installation is a plain re-run of the install command; it
+replaces the binary, preserves existing configuration, and restarts the
+service so the new build is running.
 
 Standalone (no source checkout required):
   curl -fsSL <forge>/raw/branch/install.sh | sh
@@ -24,22 +33,44 @@ EOF
 }
 
 mode=system
-case "${1:-}" in
-    --user) mode=user ;;
-    -h|--help) usage; exit 0 ;;
-    "") ;;
-    *)
-        echo "install.sh: unknown option: $1" >&2
-        usage >&2
-        exit 2
-        ;;
-esac
-if [ "$#" -gt 1 ]; then
-    echo "install.sh: too many arguments" >&2
-    exit 2
-fi
+user_flag_set=no
+check_only=no
+print_version_only=no
+# semver_ok validates a v-prefixed SemVer string; used to sanity-check
+# untrusted version output before printing or comparing it.
+semver_ok() {
+    printf '%s\n' "$1" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+}
+for arg in "$@"; do
+    case "$arg" in
+        --user) user_flag_set=yes ;;
+        --check) check_only=yes ;;
+        --print-version) print_version_only=yes ;;
+        -h|--help) usage; exit 0 ;;
+        *)
+            echo "install.sh: unknown option: $arg" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
 
-if [ "$mode" = system ] && [ "$(id -u)" -ne 0 ]; then
+# resolve_install_mode picks system vs user. An explicit --user wins;
+# otherwise --check/--print-version auto-detect, falling back to system.
+resolve_install_mode() {
+    if [ "$user_flag_set" = yes ]; then
+        mode=user
+        return 0
+    fi
+    if [ "$check_only" = yes ] || [ "$print_version_only" = yes ]; then
+        if [ ! -x /usr/local/bin/aw5d ] && [ -x "$HOME/.local/bin/aw5d" ]; then
+            mode=user
+        fi
+    fi
+}
+resolve_install_mode
+
+if [ "$mode" = system ] && [ "$(id -u)" -ne 0 ] && [ "$check_only" = no ] && [ "$print_version_only" = no ]; then
     echo "install.sh must run as root (or use --user)" >&2
     exit 1
 fi
@@ -61,13 +92,59 @@ case $release_version in
         release_url="$release_base_url/latest/download"
         ;;
     *)
-        if ! printf '%s\n' "$release_version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+        if ! semver_ok "$release_version"; then
             echo "AW5D_VERSION must be 'latest' or a v-prefixed SemVer value" >&2
             exit 2
         fi
         release_url="$release_base_url/download/$release_version"
         ;;
 esac
+
+# installed_binary points at the executable for the resolved install mode.
+installed_binary=/usr/local/bin/aw5d
+if [ "$mode" = user ]; then
+    installed_binary="$HOME/.local/bin/aw5d"
+fi
+
+# semver_key prints the release version without the leading v, with a sort
+# suffix so that plain releases order above prereleases of the same version
+# (1.2.3 > 1.2.3-rc1) under plain string comparison.
+semver_key() {
+    printf '%s\n' "$1" | sed -e 's/^v//' -e 's/-/~/'
+}
+
+# installed_version echoes the installed binary's version, or nothing when
+# the binary is missing or reports a non-SemVer (e.g. a devel build).
+installed_version() {
+    if [ -x "$installed_binary" ]; then
+        version=$("$installed_binary" --version 2>/dev/null | sed -n 's/^aw5d //p' | head -n 1)
+        if [ -n "$version" ] && semver_ok "$version"; then
+            printf '%s\n' "$version"
+        fi
+    fi
+}
+
+# latest_release_version echoes the newest release version, probing the
+# VERSION asset published by the release workflow and falling back to the
+# latest tag via the forge API.
+latest_release_version() {
+    if [ "$release_version" != latest ]; then
+        printf '%s\n' "$release_version"
+        return 0
+    fi
+    if version=$(fetch_url "$release_url/VERSION" - 2>/dev/null) \
+        && semver_ok "$(printf '%s\n' "$version" | head -n 1)"; then
+        printf '%s\n' "$version" | head -n 1
+        return 0
+    fi
+    api_url=${release_base_url%/releases}/releases/latest
+    if tag=$(fetch_url "$api_url" - 2>/dev/null) \
+        && printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
+        printf '%s\n' "$tag" | head -n 1
+        return 0
+    fi
+    return 1
+}
 
 build_dir=$(mktemp -d)
 cleanup() {
@@ -170,9 +247,22 @@ confirm() {
 }
 
 # fetch_url downloads $1 to $2, preferring curl and falling back to wget.
+# dest "-" writes to stdout instead of a file.
 fetch_url() {
     url=$1
     dest=$2
+    if [ "$dest" = - ]; then
+        if command -v curl >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error "$url"
+            return
+        fi
+        if command -v wget >/dev/null 2>&1; then
+            wget --https-only --secure-protocol=TLSv1_2 --quiet -O- "$url"
+            return
+        fi
+        echo "install.sh: need curl or wget to download $url" >&2
+        exit 1
+    fi
     if command -v curl >/dev/null 2>&1; then
         curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
             --output "$dest" "$url"
@@ -184,6 +274,57 @@ fetch_url() {
         exit 1
     fi
 }
+
+# report_installed_version prints the installed version and service state.
+report_installed_version() {
+    installed=$(installed_version)
+    if [ -z "$installed" ]; then
+        echo "aw5d is not installed ($installed_binary)."
+        return 1
+    fi
+    if [ "$mode" = user ]; then
+        echo "installed version: $installed ($installed_binary)"
+        systemctl --user is-active aw5d.service 2>/dev/null || :
+    else
+        echo "installed version: $installed ($installed_binary)"
+        systemctl is-active aw5d.service 2>/dev/null || :
+    fi
+}
+
+# run_check compares installed and available versions and prints guidance.
+# Exit status: 0 when up to date, 1 when an update is available, 2 on error.
+run_check() {
+    installed=$(installed_version)
+    if [ -z "$installed" ]; then
+        echo "No aw5d installation found ($installed_binary)."
+        return 2
+    fi
+    if ! available=$(latest_release_version); then
+        echo "Could not determine the latest release version." >&2
+        return 2
+    fi
+    if [ "$installed" = "$available" ]; then
+        echo "aw5d $installed is the latest release."
+        return 0
+    fi
+    echo "Update available: installed $installed, latest $available."
+    if [ "$mode" = user ]; then
+        echo "Run: sh install.sh --user"
+    else
+        echo "Run: sudo sh install.sh"
+    fi
+    return 1
+}
+
+if [ "$print_version_only" = yes ]; then
+    report_installed_version
+    exit $?
+fi
+
+if [ "$check_only" = yes ]; then
+    run_check
+    exit $?
+fi
 
 download_release() {
     fetch_url "$release_url/$asset" "$build_dir/$asset"
@@ -257,7 +398,13 @@ if [ "$mode" = user ]; then
     systemctl --user enable aw5d.service
     systemctl --user restart aw5d.service
 
+    # The service was restarted onto the new binary; show its provenance so
+    # the operator can confirm the running build matches the release.
+    running_version=$("$bin_dir/aw5d" --version 2>/dev/null | head -n 1 || :)
     echo "Installed $release_version and started aw5d.service (user)."
+    if [ -n "$running_version" ]; then
+        echo "Running binary: $running_version"
+    fi
     if [ "$rule_written" = yes ]; then
         if [ "$rule_via_sudo" = yes ]; then
             echo "Wrote udev rule $rule_path (via sudo)."
@@ -286,4 +433,10 @@ systemctl daemon-reload
 systemctl enable aw5d.service
 systemctl restart aw5d.service
 
+# The service was restarted onto the new binary; show its provenance so the
+# operator can confirm the running build matches the release.
+running_version=$(/usr/local/bin/aw5d --version 2>/dev/null | head -n 1 || :)
 echo "Installed $release_version and started aw5d.service"
+if [ -n "$running_version" ]; then
+    echo "Running binary: $running_version"
+fi

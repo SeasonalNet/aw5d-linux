@@ -67,6 +67,7 @@ jobs:
           done
           cd dist/release
           sha256sum aw5d-linux_linux_* >SHA256SUMS
+          printf '%s\n' "$VERSION" >VERSION
 
       - name: Publish Forgejo release
         uses: https://code.forgejo.org/actions/forgejo-release@v2.13.4

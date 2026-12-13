@@ -92,6 +92,31 @@ The installer:
 
 Set `AW5D_VERSION=v1.2.3` to install a specific release. `AW5D_RELEASE_BASE_URL` can point at a compatible Forgejo release endpoint instead of the default GitHub releases URL.
 
+### Updating
+
+Updating an installation is a plain re-run of the install command you used
+to install it (for example `sudo sh install.sh`, or the `curl … | sudo sh`
+form). The installer re-downloads the selected release (latest by default),
+verifies it against `SHA256SUMS`, replaces the binary, preserves existing
+configuration (`/etc/sysconfig/aw5d` or `~/.config/aw5d/aw5d.conf`), and
+restarts the service so the new build is running; it prints the running
+binary's provenance (`aw5d --version`) at the end so you can confirm the
+update took effect.
+
+To check without changing anything, use `--check` (or `--print-version`):
+
+```sh
+sh install.sh --check          # system install; auto-detects user installs
+sudo sh install.sh --check     # system install, explicit
+sh install.sh --check --user   # user install, explicit
+```
+
+`--check` exits 0 when the installed build matches the latest release, 1
+when an update is available (printing the install command to run), and 2 on
+error. It is safe to run as an ordinary user for either install mode and
+makes no changes. It compares against the `VERSION` asset published with
+each release, falling back to the forge's latest-release API.
+
 Edit `/etc/sysconfig/aw5d` to add options, then restart the service:
 
 ```sh
