@@ -2,7 +2,7 @@
 
 **Device:** ShineTek iBUYPOWER Liquid Cooling (AW5D), Levelplay variant, USB `3402:0406`  
 **Test system:** Onyx, Fedora Linux. Hardware observations are from the December 2 and December 12, 2026 bench tests.  
-**Status:** The userspace implementation in this repository activates the display and correctly renders CPU temperature, load, and clock using 64-byte Linux hidraw Feature reports. Packaged udev/service installation and longer lifecycle testing remain pending.
+**Status:** The original Python userspace implementation activated the display and correctly rendered CPU temperature, load, and clock using 64-byte Linux hidraw Feature reports. The Go port was also validated directly as root on Onyx on December 12 and renders the same values. Packaged udev/service installation and longer lifecycle testing remain pending.
 
 ## 1. Find the telemetry interface
 
@@ -85,7 +85,7 @@ This rules out those specific selector effects on the tested unit. It does not r
 
 ## 5. December 12 service validation
 
-The repository implementation was exercised directly on Onyx with:
+The original Python implementation was exercised directly on Onyx with:
 
 ```sh
 sudo python3 aw5d.py --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug
@@ -94,6 +94,8 @@ sudo python3 aw5d.py --once --temperature 46 --load 46 --clock-mhz 2468 --log-le
 It discovered the display at `/dev/hidraw8`, connected using 64-byte Feature reports, activated the screen, and rendered **46 °C**, **46%**, and **2468 MHz** correctly. The visible green, orange, and blue gauges showed 3, 4, and 4 bars respectively. The fan icon animated at an apparent speed of 1–2.
 
 Running the same command as an ordinary user before installing the udev rule failed with `Permission denied: '/dev/hidraw8'`, as expected. The packaged permission path still needs an installed-service test.
+
+The Go port was validated the same way on December 12: `sudo ./aw5d --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug` discovered the display, logged the connection, and rendered **46 °C**, **46%**, and **2468 MHz** with matching gauges. As an ordinary user it failed with `ERROR: permission denied`, as expected.
 
 ## 6. Next validation pass
 
@@ -106,9 +108,9 @@ A first Fedora userspace service can use a narrowly scoped udev permission, vali
 
 ## 7. Linux implementation
 
-This repository contains a dependency-free Python service, descriptor-based hidraw discovery, Feature-report transport, CPU telemetry collection, udev/systemd packaging, tests, and bench overrides. It defaults to the physically confirmed 64-byte report path and retains a `--report-length 65` comparison option.
+This repository contains a self-contained Go service, descriptor-based hidraw discovery, Feature-report transport, CPU telemetry collection, udev/systemd packaging, tests, and bench overrides. It defaults to the physically confirmed 64-byte report path and retains a `--report-length 65` comparison option.
 
-The automated tests validate discovery, packet bytes, clamping, gauge scaling, page order, ioctl values, and telemetry calculations. The December 12 manual test confirms the principal display path; the installation, lifecycle, and soak tests in section 6 remain outstanding.
+The automated tests validate discovery, complete packet bytes, clamping, round-to-even gauge scaling, page order, ioctl values, telemetry calculations, cancellation, and recovery behavior. The December 12 manual tests confirm the protocol and report path through both the predecessor implementation and the Go binary run directly as root; the installation, lifecycle, and soak tests in section 6 remain outstanding.
 
 ## References
 

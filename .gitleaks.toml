@@ -1,0 +1,4 @@
+title = "SeasonalNet Gitleaks configuration"
+
+[extend]
+useDefault = true

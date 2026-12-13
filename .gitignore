@@ -1,4 +1,5 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
+/aw5d
+/aw5d-linux
+*.test
+coverage.out
+.cache/

@@ -13,7 +13,7 @@ This repository implements userspace display telemetry for the ShineTek/iBUYPOWE
 
 ## Implementation constraints
 
-- Keep the runtime dependency-free Python unless a concrete requirement warrants a dependency.
+- Keep the Go implementation standard-library-only and build a self-contained binary unless a concrete requirement warrants a dependency.
 - Treat the AW5D as display telemetry only; do not claim or add pump/fan control without separate protocol evidence.
 - Keep udev permissions limited to the intended USB ID and interface.
 - Add or update tests for protocol encoding, discovery, telemetry calculations, or recovery behavior changes.
@@ -23,7 +23,11 @@ This repository implements userspace display telemetry for the ShineTek/iBUYPOWE
 Run:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+GOTELEMETRY=off gofmt -w *.go
+GOTELEMETRY=off go vet ./...
+GOTELEMETRY=off go test ./...
+GOTELEMETRY=off go test -race ./...
+CGO_ENABLED=0 GOTELEMETRY=off go build -trimpath -o /tmp/aw5d ./
 sh -n install.sh uninstall.sh
 shellcheck install.sh uninstall.sh
 udevadm verify --resolve-names=never packaging/60-aw5d.rules

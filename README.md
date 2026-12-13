@@ -1,8 +1,14 @@
-# AW5D Linux telemetry service
+# aw5d-linux
 
-A dependency-free Python userspace service for the ShineTek/iBUYPOWER AW5D **Levelplay** display (`3402:0406`). It shows CPU temperature, CPU load, and average current CPU clock through HID Feature Report 7.
+A self-contained Go userspace service for the ShineTek/iBUYPOWER AW5D **Levelplay** display (`3402:0406`). It shows CPU temperature, CPU load, and average current CPU clock through HID Feature Report 7.
 
 This is display telemetry only. It does not control the pump, fans, or cooling system, and it does not require a kernel driver.
+
+> [!IMPORTANT]
+> Not to be confused with the other **`aw5d-linux`** project written by Clay Gorman/claygorman on GitHub.
+
+> [!WARNING]
+> This software is tested with and written to interface with the **"Levelplay"** variant of the AW5D AIO cooler displays, as such, it will not work on the "CoolerMaster" variant, or other variants of the AW5D cooler.
 
 ## Device support
 
@@ -12,37 +18,48 @@ Every refresh sends pages 0–4 as separate Feature reports, 15 ms apart. Onyx h
 
 ## Verified hardware behavior
 
-On December 12, 2026, the program was tested on Onyx against USB device `3402:0406` at `/dev/hidraw8`. This command activated the panel and displayed the requested values correctly:
+On December 12, 2026, both the original Python implementation and the Go port were tested on Onyx against USB device `3402:0406` at `/dev/hidraw8`. The Go binary was run directly as root with its default 64-byte reports:
 
 ```sh
-sudo python3 aw5d.py --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug
+sudo ./aw5d --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug
 ```
 
-Observed output was **46 °C**, **46%**, and **2468 MHz**. The green, orange, and blue gauges visibly showed 3, 4, and 4 bars respectively, and the fan icon animation ran at an apparent speed of 1–2. Running before installation as an ordinary user correctly failed with `Permission denied`; installing the udev rule is the intended non-root access path.
+It activated the panel and displayed **46 °C**, **46%**, and **2468 MHz** correctly. The arcs/bars and numbers aligned as expected. Running the same Go binary as an ordinary user before installation correctly returned `ERROR: permission denied`; installing the udev rule is the intended non-root access path.
 
 ## Quick bench test
 
-Run this from the project directory as a user that can open the AW5D hidraw node:
+Build with Go 1.22 or newer, then run the binary as a user that can open the AW5D hidraw node:
 
 ```sh
-python3 aw5d.py --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug
+CGO_ENABLED=0 go build -trimpath -o ./aw5d .
+./aw5d --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug
 ```
 
 If the device currently requires the original Onyx buffer length:
 
 ```sh
-python3 aw5d.py --once --report-length 65 --temperature 46 --load 46 --clock-mhz 2468
+./aw5d --once --report-length 65 --temperature 46 --load 46 --clock-mhz 2468
 ```
 
 The program still validates a path supplied with `--device`:
 
 ```sh
-python3 aw5d.py --once --device /dev/hidraw3 --temperature 46 --load 46 --clock-mhz 2468
+./aw5d --once --device /dev/hidraw3 --temperature 46 --load 46 --clock-mhz 2468
 ```
+
+## Build provenance
+
+Release binaries expose their SemVer, source commit, target OS and architecture, UTC build date, and build-host kernel:
+
+```sh
+./aw5d --version
+```
+
+Local builds report `devel` and `unknown` for values that are supplied only by the release build.
 
 ## Install on Fedora
 
-Review the files in `packaging/`, then install as root:
+Review the files in `packaging/`, then install the latest GitHub release as root:
 
 ```sh
 sudo sh install.sh
@@ -50,10 +67,14 @@ sudo sh install.sh
 
 The installer:
 
-1. creates a locked `aw5d` system user and group;
-2. installs `/usr/local/bin/aw5d`;
-3. installs a udev rule limited to `3402:0406`, USB interface `01`;
-4. installs and starts `aw5d.service`.
+1. selects the `linux/amd64` or `linux/arm64` release binary for the host;
+2. verifies it against the release `SHA256SUMS`;
+3. creates a locked `aw5d` system user and group;
+4. installs `/usr/local/bin/aw5d`;
+5. installs a udev rule limited to `3402:0406`, USB interface `01`;
+6. installs and restarts `aw5d.service`.
+
+Set `AW5D_VERSION=v1.2.3` to install a specific release. `AW5D_RELEASE_BASE_URL` can point at a compatible Forgejo release endpoint instead of the default GitHub releases URL.
 
 Edit `/etc/sysconfig/aw5d` to add options, then restart the service:
 
@@ -74,6 +95,7 @@ The uninstaller deliberately preserves the service account and `/etc/sysconfig/a
 
 ```text
 --once                 Send one five-page cycle and exit
+--version              Print build provenance and exit
 --device PATH          Require a particular descriptor-validated hidraw node
 --report-length 64|65  HID feature buffer length (default: 64)
 --interval SECONDS     Refresh period (default: 1.05)
@@ -90,10 +112,10 @@ The service closes and rediscovers the device after write failures, USB reset, r
 ## Tests
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+GOTELEMETRY=off go test ./...
 ```
 
-The tests cover descriptor selection, discovery, golden report bytes, clamping, gauge scaling, page order, `/proc/stat` parsing, and fixture-backed telemetry reads.
+The tests cover descriptor selection, discovery, complete golden reports, clamping, round-to-even gauge scaling, page order, `/proc/stat` parsing, fixture-backed telemetry reads, command-line validation, cancellation, write failure recovery, and bounded reconnect backoff.
 
 ## Remaining hardware validation
 
@@ -110,8 +132,13 @@ Keep all five pages and the current cadence unless those tests establish a small
 ## Documentation
 
 - [`docs/protocol.md`](docs/protocol.md) contains the protocol research and hardware observations.
-- [`docs/plans/2026-12-13-finish-aw5d-linux-service.md`](docs/plans/2026-12-13-finish-aw5d-linux-service.md) records the implementation plan.
+- [`docs/plans/2026-12-13-finish-aw5d-linux-service.md`](docs/plans/2026-12-13-finish-aw5d-linux-service.md) records the original service implementation plan.
+- [`plan/2026-12-13_port-aw5d-linux-to-go.md`](plan/2026-12-13_port-aw5d-linux-to-go.md) records the Go port plan.
 
 ## Origin
 
-The field map follows the research in [`docs/protocol.md`](docs/protocol.md) and compatible layouts published by HYTE Nexus and RigHelper. Those external projects retain their own licenses. No license has been assigned to this implementation.
+The field map follows the research in [`docs/protocol.md`](docs/protocol.md) and compatible layouts published by HYTE Nexus and RigHelper. Those external projects retain their own licenses. This implementation is licensed under GPLv3.
+
+## License
+
+`aw5d-linux` is licensed under the GNU GPLv3 license. See [LICENSE](./LICENSE).
