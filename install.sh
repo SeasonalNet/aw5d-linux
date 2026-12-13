@@ -344,34 +344,37 @@ rule_path=/etc/udev/rules.d/60-aw5d.rules
 rule_written=no
 rule_via_sudo=no
 
-# ensure_udev_acl provisions the access the udev rule relies on: the aw5d
-# group must exist, and the caller's effective groups must include it so the
-# rule's GROUP/MODE and the TAG+="uaccess" ACL actually grant access. Idempotent.
-ensure_udev_acl() {
-    if ! getent group aw5d >/dev/null 2>&1; then
-        if [ "$(id -u)" -eq 0 ]; then
-            groupadd --system aw5d
-        else
-            sudo groupadd --system aw5d
-        fi
+# ensure_aw5d_group creates the aw5d system group if missing. Must run as root
+# (directly, or via the sudo prompt in ensure_user_aw5d_group) and BEFORE any
+# useradd --gid aw5d. Idempotent.
+ensure_aw5d_group() {
+    getent group aw5d >/dev/null 2>&1 || groupadd --system aw5d
+}
+
+# ensure_user_aw5d_group makes the caller a member of the aw5d group so the
+# rule's GROUP/MODE grants access. Checks the *effective* group list (id -nG),
+# not NSS-stored data (id -nG <user>): a session started before the membership
+# was added lacks the group until re-login, even though /etc/group already
+# lists it. Idempotent.
+ensure_user_aw5d_group() {
+    if [ "$(id -u)" -eq 0 ]; then
+        # Root needs no membership in aw5d; just make sure the group exists.
+        ensure_aw5d_group
+        return 0
     fi
 
-    # Check the effective group list, not just /etc/group: a session started
-    # before the membership was added lacks the group until re-login.
-    if ! id -nG "$(id -un)" 2>/dev/null | tr ' ' '\n' | grep -qx aw5d; then
-        if [ "$(id -u)" -eq 0 ]; then
-            usermod -aG aw5d "$(id -un)"
-        else
-            sudo usermod -aG aw5d "$(id -un)"
-        fi
-        udevadm trigger --subsystem-match=hidraw --action=change
+    getent group aw5d >/dev/null 2>&1 || sudo groupadd --system aw5d
+
+    if ! id -nG 2>/dev/null | tr ' ' '\n' | grep -qx aw5d; then
+        sudo usermod -aG aw5d "$(id -un)"
+        sudo udevadm trigger --subsystem-match=hidraw --action=change
         echo "Added $(id -un) to group aw5d. If access still fails, log out and back in."
     fi
 }
 
 ensure_user_udev_rule() {
     if [ -r "$rule_path" ]; then
-        ensure_udev_acl
+        ensure_user_aw5d_group
         return 0
     fi
 
@@ -384,7 +387,7 @@ ensure_user_udev_rule() {
         rule_written=yes
         udevadm control --reload-rules
         udevadm trigger --subsystem-match=hidraw --action=change
-        ensure_udev_acl
+        ensure_user_aw5d_group
         return 0
     fi
 
@@ -405,7 +408,7 @@ EOF
     rule_via_sudo=yes
     sudo udevadm control --reload-rules
     sudo udevadm trigger --subsystem-match=hidraw --action=change
-    ensure_udev_acl
+    ensure_user_aw5d_group
 }
 
 download_release
@@ -445,8 +448,10 @@ if [ "$mode" = user ]; then
     exit 0
 fi
 
+# The group must exist before useradd references it as the account's primary
+# group. Root needs no membership in aw5d itself.
+ensure_aw5d_group
 id -u aw5d >/dev/null 2>&1 || useradd --system --gid aw5d --home-dir /nonexistent --shell /usr/sbin/nologin aw5d
-ensure_udev_acl
 
 install -Dm755 "$build_dir/$asset" /usr/local/bin/aw5d
 emit_udev_rules >/etc/udev/rules.d/60-aw5d.rules
