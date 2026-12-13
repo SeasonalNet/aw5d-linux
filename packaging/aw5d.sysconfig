@@ -1,0 +1,3 @@
+# Extra command-line options for aw5d.
+# Use --report-length 65 only if the 64-byte default does not work on this unit.
+AW5D_OPTIONS="--log-level info"
