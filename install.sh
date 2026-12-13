@@ -419,6 +419,9 @@ if [ "$mode" = user ]; then
     bin_dir="$HOME/.local/bin"
     unit_dir="$HOME/.config/systemd/user"
     conf_dir="$HOME/.config/aw5d"
+    # The unit and config files are written by redirection, so their parent
+    # directories must exist first (install -D only covers the binary's path).
+    mkdir -p "$unit_dir" "$conf_dir"
     install -Dm755 "$build_dir/$asset" "$bin_dir/aw5d"
     emit_user_unit >"$unit_dir/aw5d.service"
     if [ ! -e "$conf_dir/aw5d.conf" ]; then
