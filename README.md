@@ -134,6 +134,12 @@ sh install.sh --user
 
 This installs `~/.local/bin/aw5d` and `~/.config/systemd/user/aw5d.service`, seeds `~/.config/aw5d/aw5d.conf` from the embedded sysconfig if absent, and enables/restarts `systemctl --user aw5d.service`. The udev rule needs root to install: if it is not already present, the installer first tries to write it directly when the rules directory is writable, and otherwise offers to install it with `sudo` (prompting on the terminal, so it also works when piped from `curl`/`wget`). It prints the rule path at the end of the install. Declining prints the manual steps and stops.
 
+The installer also provisions the access the rule relies on: it creates the
+`aw5d` group if missing and adds the calling user to it (via `sudo` when
+needed), so the rule's `GROUP="aw5d"` and the `TAG+="uaccess"` ACL both grant
+access. If the group membership changed, the installer prints a note; log out
+and back in if access still fails.
+
 To run the user service without an active login session, enable lingering:
 
 ```sh

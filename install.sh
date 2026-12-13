@@ -344,8 +344,34 @@ rule_path=/etc/udev/rules.d/60-aw5d.rules
 rule_written=no
 rule_via_sudo=no
 
+# ensure_udev_acl provisions the access the udev rule relies on: the aw5d
+# group must exist, and the caller's effective groups must include it so the
+# rule's GROUP/MODE and the TAG+="uaccess" ACL actually grant access. Idempotent.
+ensure_udev_acl() {
+    if ! getent group aw5d >/dev/null 2>&1; then
+        if [ "$(id -u)" -eq 0 ]; then
+            groupadd --system aw5d
+        else
+            sudo groupadd --system aw5d
+        fi
+    fi
+
+    # Check the effective group list, not just /etc/group: a session started
+    # before the membership was added lacks the group until re-login.
+    if ! id -nG "$(id -un)" 2>/dev/null | tr ' ' '\n' | grep -qx aw5d; then
+        if [ "$(id -u)" -eq 0 ]; then
+            usermod -aG aw5d "$(id -un)"
+        else
+            sudo usermod -aG aw5d "$(id -un)"
+        fi
+        udevadm trigger --subsystem-match=hidraw --action=change
+        echo "Added $(id -un) to group aw5d. If access still fails, log out and back in."
+    fi
+}
+
 ensure_user_udev_rule() {
     if [ -r "$rule_path" ]; then
+        ensure_udev_acl
         return 0
     fi
 
@@ -358,6 +384,7 @@ ensure_user_udev_rule() {
         rule_written=yes
         udevadm control --reload-rules
         udevadm trigger --subsystem-match=hidraw --action=change
+        ensure_udev_acl
         return 0
     fi
 
@@ -378,6 +405,7 @@ EOF
     rule_via_sudo=yes
     sudo udevadm control --reload-rules
     sudo udevadm trigger --subsystem-match=hidraw --action=change
+    ensure_udev_acl
 }
 
 download_release
@@ -417,8 +445,8 @@ if [ "$mode" = user ]; then
     exit 0
 fi
 
-getent group aw5d >/dev/null || groupadd --system aw5d
 id -u aw5d >/dev/null 2>&1 || useradd --system --gid aw5d --home-dir /nonexistent --shell /usr/sbin/nologin aw5d
+ensure_udev_acl
 
 install -Dm755 "$build_dir/$asset" /usr/local/bin/aw5d
 emit_udev_rules >/etc/udev/rules.d/60-aw5d.rules
