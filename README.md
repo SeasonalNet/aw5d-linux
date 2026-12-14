@@ -26,6 +26,8 @@ sudo ./aw5d --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug
 
 It activated the panel and displayed **46 °C**, **46%**, and **2468 MHz** correctly. The arcs/bars and numbers aligned as expected. Running the same Go binary as an ordinary user before installation correctly returned `ERROR: permission denied`; installing the udev rule is the intended non-root access path.
 
+On December 14, 2026, the installed rootless user service was observed on Onyx for almost ten hours from user-manager startup without an issue. `aw5d.service` remained enabled and active, continued to log a connection to `/dev/hidraw8` using 64-byte Feature reports, and the AW5D remained responsive while drawing the desired live output. This validates the normal non-root udev/systemd-user path for the released `v0.4.0` build (`bedbd1a72c8a67c5b373f48419c977de55cef9ab`); it is not a claim that every suspend, reset, or unplug/replug lifecycle has been tested.
+
 ## Quick bench test
 
 Build with Go 1.22 or newer, then run the binary as a user that can open the AW5D hidraw node:
@@ -244,15 +246,14 @@ The tests cover descriptor selection, discovery, complete golden reports, clampi
 
 ## Remaining hardware validation
 
-The primary 64-byte write path and visible readouts are confirmed. Remaining validation is operational and protocol characterization:
+The primary 64-byte write path, visible readouts, packaged non-root access path, and an almost-ten-hour rootless live-service burn-in are confirmed. Remaining validation is operational and protocol characterization:
 
-- install the packaged udev rule and confirm non-root service access;
 - repeat the verified six-state fan-icon probe after reconnect and optionally compare 65-byte reports;
 - validate the local RPM visualization around 0, 600, 1200, 1800, and 2400 RPM on a machine with accessible tachometer telemetry; do not control fans through this project;
 - independently isolate P0/P1 temperature and load digit nibbles;
 - sweep each gauge and record visible bounds and wire-value-to-bar behavior;
 - verify cold boot, suspend/resume, USB reset, unplug/replug, and fallback after writes stop;
-- run a multi-hour live-telemetry soak test.
+- run longer or repeated live-telemetry soak tests if additional confidence is needed.
 
 Keep all five pages and the current cadence unless those tests establish a smaller safe sequence.
 

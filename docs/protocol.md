@@ -1,8 +1,8 @@
 # AW5D display protocol notes
 
 **Device:** ShineTek iBUYPOWER Liquid Cooling (AW5D), Levelplay variant, USB `3402:0406`  
-**Test system:** Onyx, Fedora Linux. Hardware observations are from the December 2 and December 12, 2026 bench tests.  
-**Status:** The original Python userspace implementation activated the display and correctly rendered CPU temperature, load, and clock using 64-byte Linux hidraw Feature reports. The Go port was also validated directly as root on Onyx on December 12 and renders the same values. Packaged udev/service installation and longer lifecycle testing remain pending.
+**Test system:** Onyx, Fedora Linux. Hardware observations are from the December 2, December 12, and December 14, 2026 tests.
+**Status:** The original Python userspace implementation activated the display and correctly rendered CPU temperature, load, and clock using 64-byte Linux hidraw Feature reports. The Go port was also validated directly as root on Onyx on December 12 and renders the same values. On December 14, the packaged rootless systemd user service ran on Onyx for almost ten hours from user-manager startup without an issue, remained connected through `/dev/hidraw8` with 64-byte reports, and kept the display responsive with the desired output. Cold-boot, suspend/resume, USB reset, and unplug/replug coverage remains incomplete.
 
 ## 1. Find the telemetry interface
 
@@ -123,7 +123,7 @@ sudo python3 aw5d.py --once --temperature 46 --load 46 --clock-mhz 2468 --log-le
 
 It discovered the display at `/dev/hidraw8`, connected using 64-byte Feature reports, activated the screen, and rendered **46 °C**, **46%**, and **2468 MHz** correctly. The visible green, orange, and blue gauges showed 3, 4, and 4 bars respectively. The fan icon animated at an apparent speed of 1–2.
 
-Running the same command as an ordinary user before installing the udev rule failed with `Permission denied: '/dev/hidraw8'`, as expected. The packaged permission path still needs an installed-service test.
+Running the same command as an ordinary user before installing the udev rule failed with `Permission denied: '/dev/hidraw8'`, as expected. The installed permission path was later validated by the rootless user-service burn-in below.
 
 The Go port was validated the same way on December 12: `sudo ./aw5d --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug` discovered the display, logged the connection, and rendered **46 °C**, **46%**, and **2468 MHz** with matching gauges. As an ordinary user it failed with `ERROR: permission denied`, as expected.
 
@@ -136,14 +136,25 @@ On December 13, the new probe was exercised on Onyx with the user service stoppe
 
 The direct ordinary-user invocation selected `/dev/hidraw8`, used 64-byte Feature reports, and completed states `0` through `15`. Follow-up testing established the effective six-state rendering: `0` is static but lit, `1`–`4` progressively animate faster, and `5` is static with all blades lit. Raw values above `5` wrap back through those same effective renderings; they do not increase the glyph speed.
 
+## 5.1 December 14 rootless burn-in
+
+The released `v0.4.0` build (`bedbd1a72c8a67c5b373f48419c977de55cef9ab`) was then run through the installed non-root path on Onyx under the user systemd manager. At observation time, `systemctl --user status aw5d.service -l --no-page` showed:
+
+- `aw5d.service` enabled and `active (running)` since `2026-12-14 04:08:40 EST`, almost ten hours earlier;
+- main process `/home/seasonal/.local/bin/aw5d --log-level info`;
+- connection to `/dev/hidraw8` using 64-byte Feature reports;
+- no service error or restart during the observed interval.
+
+The AW5D remained responsive and continued to draw the desired output throughout this burn-in. This is real-hardware validation of the installed udev plus systemd-user access path and sustained live telemetry, but does not cover every lifecycle event.
+
 ## 6. Next validation pass
 
 1. **Probe the fan icon states.** Run `--fan-icon-probe` with fixed telemetry on the descriptor-selected display node using 64-byte reports; extend with `--fan-icon-probe-max 15` or another bounded value, then repeat with 65-byte reports if needed. Record whether b6 values 0–4 are stopped, static, or distinct animation rates, and whether values above 4 draw anything. Repeat after reconnect.
 2. **Validate the local RPM visualization.** Compare the six-state host map around 0, 600, 1200, 1800, and 2400 RPM against a machine with an accessible tachometer. Adjust the display bands only if real observations make the visualization misleading. This project must not control the fan or pump.
 3. **Pin down temperature and load.** Hold the other four pages fixed; independently change one low nibble at a time at P0 b3/b4 and P1 b3/b4. Record temperature and percentage after each change. Repeat with high-nibble-only changes.
 4. **Confirm the reference gauge mapping.** Sweep each track independently with the digits fixed. Record the visible track and bounds; verify host scaling separately from the count on the wire. The December 12 observations provide one confirmed point: 46 °C/load and 2468 MHz rendered 3/4/4 visible bars.
-5. **Check installed and unattended behavior.** Confirm non-root access through the packaged udev rule, then record behavior after writes stop and across cold boot, suspend/resume, USB reset, and unplug/replug. Verify rediscovery if the `hidraw` number changes.
-6. **Soak test live telemetry.** Run the service for several hours and compare displayed temperature, load, and clock with their source readings.
+5. **Check remaining unattended behavior.** Record behavior after writes stop and across cold boot, suspend/resume, USB reset, and unplug/replug. Verify rediscovery if the `hidraw` number changes; the packaged non-root path and an almost-ten-hour live burn-in are already documented above.
+6. **Repeat live telemetry soak tests if needed.** The December 14 rootless burn-in provides an initial sustained-service result; repeat or extend it when validating additional hardware or lifecycle changes.
 
 A first Fedora userspace service can use a narrowly scoped udev permission, validate the descriptor at runtime, and reconnect after USB removal/reset. Use `hwmon` for temperature, a `/proc/stat` delta for CPU load, and `cpufreq` for clock. Leave unverified fields at known fixture/reference values until tested; optional fan RPM would only be used to drive the icon. This protocol was exercised as **display telemetry only**. It does not establish pump, cooling, or fan speed control.
 
@@ -151,7 +162,7 @@ A first Fedora userspace service can use a narrowly scoped udev permission, vali
 
 This repository contains a self-contained Go service, descriptor-based hidraw discovery, Feature-report transport, CPU telemetry collection, udev/systemd packaging, tests, and bench overrides. It defaults to the physically confirmed 64-byte report path and retains a `--report-length 65` comparison option.
 
-The automated tests validate discovery, complete packet bytes, clamping, round-to-even gauge scaling, page order, ioctl values, telemetry calculations, cancellation, and recovery behavior. The December 12 manual tests confirm the protocol and report path through both the predecessor implementation and the Go binary run directly as root; the installation, lifecycle, and soak tests in section 6 remain outstanding.
+The automated tests validate discovery, complete packet bytes, clamping, round-to-even gauge scaling, page order, ioctl values, telemetry calculations, cancellation, and recovery behavior. The December 12 manual tests confirm the protocol and report path through both the predecessor implementation and the Go binary run directly as root. The December 14 manual burn-in confirms sustained operation through the installed rootless systemd-user path; specific suspend/reset/unplug lifecycle tests remain outstanding.
 
 ## References
 
