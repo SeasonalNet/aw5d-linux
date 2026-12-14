@@ -11,38 +11,47 @@ type overrides struct {
 	temperature *int
 	load        *int
 	clockMHz    *int
+	fanRPM      *int
+	fanSensor   string
 }
 
 type reading struct {
 	temperature int
 	load        int
 	clockMHz    int
+	fanRPM      int
+	fanRPMErr   error
 }
 
 type service struct {
-	telemetry     telemetry
-	reportLength  int
-	cycle         time.Duration
-	requested     string
-	overrides     overrides
-	discover      func(string) (string, error)
-	openTransport func(string, int) (transport, error)
-	wait          waitFunc
-	logger        *appLogger
-	transport     transport
+	telemetry       telemetry
+	reportLength    int
+	cycle           time.Duration
+	requested       string
+	overrides       overrides
+	fanIconState    int
+	fanIconProbeMax int
+	fanIconFixed    bool
+	discover        func(string) (string, error)
+	openTransport   func(string, int) (transport, error)
+	wait            waitFunc
+	logger          *appLogger
+	transport       transport
 }
 
 func newService(source telemetry, reportLength int, cycle time.Duration, requested string, values overrides, logger *appLogger) *service {
 	return &service{
-		telemetry:     source,
-		reportLength:  reportLength,
-		cycle:         cycle,
-		requested:     requested,
-		overrides:     values,
-		discover:      discoverDefault,
-		openTransport: openHIDFeatureTransport,
-		wait:          waitContext,
-		logger:        logger,
+		telemetry:       source,
+		reportLength:    reportLength,
+		cycle:           cycle,
+		requested:       requested,
+		overrides:       values,
+		fanIconState:    defaultFanIconState,
+		fanIconProbeMax: defaultFanIconProbeMax,
+		discover:        discoverDefault,
+		openTransport:   openHIDFeatureTransport,
+		wait:            waitContext,
+		logger:          logger,
 	}
 }
 
@@ -64,7 +73,25 @@ func (service *service) read() (reading, error) {
 	} else if result.clockMHz, err = service.telemetry.ClockMHz(); err != nil {
 		return reading{}, err
 	}
+	if !service.fanIconFixed {
+		if service.overrides.fanRPM != nil {
+			result.fanRPM = *service.overrides.fanRPM
+		} else if result.fanRPM, result.fanRPMErr = service.telemetry.FanRPM(service.overrides.fanSensor); result.fanRPMErr != nil {
+			result.fanRPM = 0
+			service.logger.Warningf("fan telemetry unavailable: %v; using fan-icon-state=0", result.fanRPMErr)
+		}
+	}
 	return result, nil
+}
+
+// fanIconStateForCycle returns the Page 4 byte 6 value for a cycle. By
+// default it derives the state from the fan RPM reading; with --fan-icon-fixed
+// it uses the configured fixed state instead.
+func (service *service) fanIconStateForCycle(current reading) int {
+	if service.fanIconFixed {
+		return service.fanIconState
+	}
+	return fanIconForRPM(current.fanRPM)
 }
 
 func (service *service) connect() error {
@@ -90,16 +117,20 @@ func (service *service) disconnect() error {
 	return err
 }
 
-func (service *service) RunOnce(ctx context.Context) (err error) {
+func (service *service) readForCycle(ctx context.Context) (reading, error) {
 	if service.overrides.load == nil {
 		if _, err := service.telemetry.Load(); err != nil {
-			return err
+			return reading{}, err
 		}
 		if err := service.wait(ctx, 250*time.Millisecond); err != nil {
-			return err
+			return reading{}, err
 		}
 	}
-	current, err := service.read()
+	return service.read()
+}
+
+func (service *service) RunOnce(ctx context.Context) (err error) {
+	current, err := service.readForCycle(ctx)
 	if err != nil {
 		return err
 	}
@@ -111,14 +142,53 @@ func (service *service) RunOnce(ctx context.Context) (err error) {
 			err = closeErr
 		}
 	}()
-	frames, err := buildCycle(current.temperature, current.load, current.clockMHz, service.reportLength)
+	state := service.fanIconStateForCycle(current)
+	frames, err := buildCycleWithFanIconState(current.temperature, current.load, current.clockMHz, service.reportLength, state)
 	if err != nil {
 		return err
 	}
 	if err := writeCycle(ctx, service.transport, frames, service.wait); err != nil {
 		return err
 	}
-	service.logger.Infof("sent temperature=%dC load=%d%% clock=%dMHz", current.temperature, current.load, current.clockMHz)
+	if service.fanIconFixed {
+		service.logger.Infof("sent temperature=%dC load=%d%% clock=%dMHz fan-icon-state=%d", current.temperature, current.load, current.clockMHz, state)
+	} else if current.fanRPMErr != nil {
+		service.logger.Infof("sent temperature=%dC load=%d%% clock=%dMHz fan=unknown fan-icon-state=%d", current.temperature, current.load, current.clockMHz, state)
+	} else {
+		service.logger.Infof("sent temperature=%dC load=%d%% clock=%dMHz fan=%drpm fan-icon-state=%d", current.temperature, current.load, current.clockMHz, current.fanRPM, state)
+	}
+	return nil
+}
+
+func (service *service) ProbeFanIcon(ctx context.Context) (err error) {
+	current, err := service.readForCycle(ctx)
+	if err != nil {
+		return err
+	}
+	if err := service.connect(); err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := service.disconnect(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
+
+	for state := 0; state <= service.fanIconProbeMax; state++ {
+		frames, err := buildCycleWithFanIconState(current.temperature, current.load, current.clockMHz, service.reportLength, state)
+		if err != nil {
+			return err
+		}
+		if err := writeCycle(ctx, service.transport, frames, service.wait); err != nil {
+			return err
+		}
+		service.logger.Infof("fan icon probe state=%d/%d temperature=%dC load=%d%% clock=%dMHz", state, service.fanIconProbeMax, current.temperature, current.load, current.clockMHz)
+		if state != service.fanIconProbeMax {
+			if err := service.wait(ctx, service.cycle); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -148,7 +218,8 @@ func (service *service) Run(ctx context.Context) error {
 		if err != nil {
 			service.logger.Warningf("telemetry unavailable: %v", err)
 		} else {
-			frames, buildErr := buildCycle(current.temperature, current.load, current.clockMHz, service.reportLength)
+			state := service.fanIconStateForCycle(current)
+			frames, buildErr := buildCycleWithFanIconState(current.temperature, current.load, current.clockMHz, service.reportLength, state)
 			if buildErr != nil {
 				service.logger.Warningf("telemetry unavailable: %v", buildErr)
 			} else if writeErr := writeCycle(ctx, service.transport, frames, service.wait); writeErr != nil {
@@ -169,7 +240,13 @@ func (service *service) Run(ctx context.Context) error {
 				continue
 			} else {
 				retry = time.Second
-				service.logger.Debugf("temperature=%dC load=%d%% clock=%dMHz", current.temperature, current.load, current.clockMHz)
+				if service.fanIconFixed {
+					service.logger.Debugf("temperature=%dC load=%d%% clock=%dMHz", current.temperature, current.load, current.clockMHz)
+				} else if current.fanRPMErr != nil {
+					service.logger.Debugf("temperature=%dC load=%d%% clock=%dMHz fan=unknown fan-icon-state=%d", current.temperature, current.load, current.clockMHz, state)
+				} else {
+					service.logger.Debugf("temperature=%dC load=%d%% clock=%dMHz fan=%drpm fan-icon-state=%d", current.temperature, current.load, current.clockMHz, current.fanRPM, state)
+				}
 			}
 		}
 

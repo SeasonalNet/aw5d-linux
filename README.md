@@ -47,6 +47,41 @@ The program still validates a path supplied with `--device`:
 ./aw5d --once --device /dev/hidraw3 --temperature 46 --load 46 --clock-mhz 2468
 ```
 
+### Fan icon probe
+
+Probe the display-only fan icon states with fixed telemetry values:
+
+```sh
+./aw5d --fan-icon-probe --temperature 46 --load 46 --clock-mhz 2468 --log-level info
+```
+
+The probe sends complete five-page cycles with Page 4 byte 6 set from `0` through `4`, waiting one normal cycle between states. Use `--fan-icon-probe-max 15` to extend the scan through state `15` (or any value through `255`), and `--report-length 65` when comparing the alternate report length. To repeat one state manually:
+
+```sh
+./aw5d --once --fan-icon-state 3 --temperature 46 --load 46 --clock-mhz 2468
+```
+
+Onyx testing established six effective Page 4 byte-6 states: `0` is static but lit, `1`–`4` progressively increase glyph animation speed, and `5` is static with all glyph blades lit. Higher raw values wrap through those same six renderings and do not produce higher speeds. These options characterize the display animation only. They do not read or control fan/pump hardware.
+
+### Fan icon telemetry
+
+Normal daemon cycles derive the fan icon state from host fan RPM telemetry. By default, each cycle reads the highest `fan*_input` tachometer value across all hwmon sensors and applies this display map:
+
+| RPM | State | Rendering |
+|---:|---:|---|
+| `≤ 0` | 0 | Static, lit stopped/unknown indication |
+| `1–599` | 1 | Slowest animation |
+| `600–1199` | 2 | Slow animation |
+| `1200–1799` | 3 | Medium animation |
+| `1800–2399` | 4 | Fastest animation |
+| `≥ 2400` | 5 | Static, all blades lit; saturated maximum-speed indication |
+
+This is an intentionally simple, evenly spaced host-side visualization across all six hardware states. It is not an OEM fan curve and does not imply that state 5 physically controls or stops a fan. If no valid tachometer sensor is available, the daemon warns and still sends the cycle with state `0` as the static, lit unknown/stopped fallback.
+
+On systems with multiple tachometers, select the intended one with its hwmon chip name and optional channel. On Onyx, the `it8689` chip currently reports `fan1`, `fan2`, and `fan3`, but RPM alone does not identify which header belongs to the AIO; correlate a channel with firmware/header labels or observe it under a known workload before configuring it. For example, `--fan-sensor it8689:fan2` selects that specific channel, while `--fan-sensor it8689` selects the highest valid channel on the chip. Obtain the stable chip name and channel from `/sys/class/hwmon/hwmon*/name` and the corresponding `fanN_input`; do not use the changing `hwmonN` directory number.
+
+Use `--fan-rpm N` to test the mapping with a fixed RPM value, or `--fan-icon-fixed --fan-icon-state N` to disable RPM telemetry and hold a raw icon state. `--fan-rpm` cannot be combined with `--fan-sensor` or `--fan-icon-probe`. This remains display-only: it reads host sensors and drives the display glyph, and never controls fan or pump hardware.
+
 ## Build provenance
 
 Release binaries expose their SemVer, source commit, target OS and architecture, UTC build date, and build-host kernel:
@@ -180,6 +215,12 @@ sudo sh uninstall.sh --full
 ```text
 --once                 Send one five-page cycle and exit
 --version              Print build provenance and exit
+--fan-icon-probe       Send fan icon states 0 through the probe maximum and exit
+--fan-icon-state N     Page 4 fan icon state for normal cycles (0 through 255)
+--fan-icon-probe-max N Highest Page 4 fan icon state to probe (0 through 255; default: 4)
+--fan-icon-fixed       Use --fan-icon-state instead of deriving the state from fan RPM
+--fan-rpm N            Override the fan RPM reading used for the fan icon state
+--fan-sensor SOURCE    Select CHIP or CHIP:fanN (default: highest available)
 --device PATH          Require a particular descriptor-validated hidraw node
 --report-length 64|65  HID feature buffer length (default: 64)
 --interval SECONDS     Refresh period (default: 1.05)
@@ -189,7 +230,7 @@ sudo sh uninstall.sh --full
 --log-level LEVEL      debug, info, warning, or error
 ```
 
-Without overrides, temperature comes from `coretemp`, `k10temp`, or `zenpower` hwmon entries; load comes from `/proc/stat` deltas; and clock comes from `cpufreq/scaling_cur_freq`, falling back to `/proc/cpuinfo`. If required telemetry is absent, the daemon logs the condition and leaves the display's previous/fallback state alone.
+Without overrides, temperature comes from `coretemp`, `k10temp`, or `zenpower` hwmon entries; load comes from `/proc/stat` deltas; clock comes from `cpufreq/scaling_cur_freq`, falling back to `/proc/cpuinfo`; and the fan icon uses the highest valid `fan*_input` hwmon reading unless `--fan-sensor` selects a source. Missing temperature, load, or clock telemetry skips the cycle. Missing fan telemetry instead logs a warning and renders fan-icon state `0` while sending the other telemetry normally.
 
 The service closes and rediscovers the device after write failures, USB reset, removal, or a changed hidraw number. Retry delay is bounded at 30 seconds.
 
@@ -199,13 +240,15 @@ The service closes and rediscovers the device after write failures, USB reset, r
 GOTELEMETRY=off go test ./...
 ```
 
-The tests cover descriptor selection, discovery, complete golden reports, clamping, round-to-even gauge scaling, page order, `/proc/stat` parsing, fixture-backed telemetry reads, command-line validation, cancellation, write failure recovery, and bounded reconnect backoff.
+The tests cover descriptor selection, discovery, complete golden reports, clamping, round-to-even gauge scaling, fan-icon state encoding and probing, RPM-to-icon bucket boundaries, page order, `/proc/stat` parsing, fixture-backed telemetry reads including fan tachometer selection, command-line validation, cancellation, write failure recovery, and bounded reconnect backoff.
 
 ## Remaining hardware validation
 
 The primary 64-byte write path and visible readouts are confirmed. Remaining validation is operational and protocol characterization:
 
 - install the packaged udev rule and confirm non-root service access;
+- repeat the verified six-state fan-icon probe after reconnect and optionally compare 65-byte reports;
+- validate the local RPM visualization around 0, 600, 1200, 1800, and 2400 RPM on a machine with accessible tachometer telemetry; do not control fans through this project;
 - independently isolate P0/P1 temperature and load digit nibbles;
 - sweep each gauge and record visible bounds and wire-value-to-bar behavior;
 - verify cold boot, suspend/resume, USB reset, unplug/replug, and fallback after writes stop;

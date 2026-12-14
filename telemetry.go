@@ -22,6 +22,7 @@ type telemetry interface {
 	Temperature() (int, error)
 	Load() (int, error)
 	ClockMHz() (int, error)
+	FanRPM(string) (int, error)
 }
 
 type cpuStat struct {
@@ -35,6 +36,7 @@ type cpuTelemetry struct {
 	procStat    string
 	procCPUInfo string
 	previous    *cpuStat
+	fanRoot     string
 }
 
 func newCPUTelemetry() *cpuTelemetry {
@@ -43,7 +45,85 @@ func newCPUTelemetry() *cpuTelemetry {
 		cpuRoot:     "/sys/devices/system/cpu",
 		procStat:    "/proc/stat",
 		procCPUInfo: "/proc/cpuinfo",
+		fanRoot:     "/sys/class/hwmon",
 	}
+}
+
+// FanRPM returns the selected fan tachometer reading. When selector is empty,
+// it uses the highest valid fan*_input across hwmon. A selector can be a hwmon
+// chip name (for example "it8689") or chip/channel ("it8689:fan2").
+func (telemetry *cpuTelemetry) FanRPM(selector string) (int, error) {
+	chipSelector, channelSelector, err := parseFanSelector(selector)
+	if err != nil {
+		return 0, err
+	}
+	roots := []string{telemetry.hwmonRoot}
+	if telemetry.fanRoot != "" && telemetry.fanRoot != telemetry.hwmonRoot {
+		roots = append(roots, telemetry.fanRoot)
+	}
+	highest := 0
+	found := false
+	seen := map[string]bool{}
+	for _, root := range roots {
+		hwmons, _ := filepath.Glob(filepath.Join(root, "hwmon*"))
+		for _, hwmon := range hwmons {
+			if seen[hwmon] {
+				continue
+			}
+			seen[hwmon] = true
+			name, nameErr := readTrimmed(filepath.Join(hwmon, "name"))
+			if chipSelector != "" && (nameErr != nil || name != chipSelector) {
+				continue
+			}
+			inputs, _ := filepath.Glob(filepath.Join(hwmon, "fan*_input"))
+			for _, input := range inputs {
+				channel := strings.TrimSuffix(filepath.Base(input), "_input")
+				if channelSelector != "" && channel != channelSelector {
+					continue
+				}
+				text, err := readTrimmed(input)
+				if err != nil {
+					continue
+				}
+				value, err := strconv.Atoi(text)
+				if err != nil || value < 0 {
+					continue
+				}
+				found = true
+				if value > highest {
+					highest = value
+				}
+			}
+		}
+	}
+	if !found {
+		if selector != "" {
+			return 0, fmt.Errorf("fan tachometer %q not found in hwmon: %w", selector, errTelemetryUnavailable)
+		}
+		return 0, fmt.Errorf("no fan tachometer sensor found in hwmon: %w", errTelemetryUnavailable)
+	}
+	return highest, nil
+}
+
+func parseFanSelector(selector string) (string, string, error) {
+	if selector == "" {
+		return "", "", nil
+	}
+	parts := strings.Split(selector, ":")
+	if len(parts) > 2 || parts[0] == "" {
+		return "", "", fmt.Errorf("fan sensor must be CHIP or CHIP:fanN")
+	}
+	if len(parts) == 2 {
+		channel := parts[1]
+		if len(channel) < 4 || !strings.HasPrefix(channel, "fan") {
+			return "", "", fmt.Errorf("fan sensor must be CHIP or CHIP:fanN")
+		}
+		if _, err := strconv.Atoi(channel[3:]); err != nil {
+			return "", "", fmt.Errorf("fan sensor must be CHIP or CHIP:fanN")
+		}
+		return parts[0], channel, nil
+	}
+	return parts[0], "", nil
 }
 
 func (telemetry *cpuTelemetry) Temperature() (int, error) {

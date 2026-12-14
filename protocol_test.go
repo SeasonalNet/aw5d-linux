@@ -57,6 +57,38 @@ func TestBuildCycleKnownLayout(t *testing.T) {
 	}
 }
 
+func TestBuildCycleFanIconState(t *testing.T) {
+	defaultFrames, err := buildCycle(46, 46, 2468, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for state := 0; state <= maxFanIconValue; state++ {
+		frames, err := buildCycleWithFanIconState(46, 46, 2468, 64, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for page := range frames[:4] {
+			if !bytes.Equal(frames[page], defaultFrames[page]) {
+				t.Fatalf("fan icon state %d changed page %d", state, page)
+			}
+		}
+		if frames[4][6] != byte(state) {
+			t.Fatalf("fan icon state %d encoded as %d", state, frames[4][6])
+		}
+		for index, report := range frames[4] {
+			if index != 6 && report != defaultFrames[4][index] {
+				t.Fatalf("fan icon state %d changed page 4 byte %d", state, index)
+			}
+		}
+	}
+	if _, err := buildCycleWithFanIconState(46, 46, 2468, 64, -1); err == nil {
+		t.Fatal("negative fan icon state was accepted")
+	}
+	if _, err := buildCycleWithFanIconState(46, 46, 2468, 64, maxFanIconValue+1); err == nil {
+		t.Fatal("fan icon state above maximum was accepted")
+	}
+}
+
 func TestBuildCycleClampsValuesAndSupports65Bytes(t *testing.T) {
 	frames, err := buildCycle(123, 100, 12345, 65)
 	if err != nil {
@@ -144,6 +176,31 @@ func TestWriteCycleStopsOnCancellation(t *testing.T) {
 	}
 	if len(target.reports) != 1 {
 		t.Fatalf("writes = %d, want 1", len(target.reports))
+	}
+}
+
+func TestFanIconForRPMBuckets(t *testing.T) {
+	tests := []struct {
+		rpm  int
+		want int
+	}{
+		{rpm: -100, want: 0},
+		{rpm: 0, want: 0},
+		{rpm: 1, want: 1},
+		{rpm: 599, want: 1},
+		{rpm: 600, want: 2},
+		{rpm: 1199, want: 2},
+		{rpm: 1200, want: 3},
+		{rpm: 1799, want: 3},
+		{rpm: 1800, want: 4},
+		{rpm: 2399, want: 4},
+		{rpm: 2400, want: 5},
+		{rpm: 100000, want: 5},
+	}
+	for _, test := range tests {
+		if got := fanIconForRPM(test.rpm); got != test.want {
+			t.Errorf("fanIconForRPM(%d) = %d, want %d", test.rpm, got, test.want)
+		}
 	}
 }
 

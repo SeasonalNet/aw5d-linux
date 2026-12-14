@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,6 +84,48 @@ func TestCPUTelemetryReadsHwmonLoadAndFrequency(t *testing.T) {
 	}
 	if clock != 2468 {
 		t.Fatalf("ClockMHz() = %d, want round-to-even 2468", clock)
+	}
+}
+
+func TestCPUTelemetryFanRPM(t *testing.T) {
+	root := t.TempDir()
+	withFan := filepath.Join(root, "hwmon", "hwmon0")
+	withoutFan := filepath.Join(root, "hwmon", "hwmon1")
+	zeroFan := filepath.Join(root, "hwmon", "hwmon2")
+	for _, directory := range []string{withFan, withoutFan, zeroFan} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(withFan, "name"), "it8689\n")
+	writeFile(t, filepath.Join(withFan, "fan1_input"), "1200\n")
+	writeFile(t, filepath.Join(withFan, "fan2_input"), "1450\n")
+	writeFile(t, filepath.Join(withFan, "fan3_input"), "n/a\n")
+	writeFile(t, filepath.Join(withoutFan, "name"), "k10temp\n")
+	writeFile(t, filepath.Join(zeroFan, "name"), "nct6798\n")
+	writeFile(t, filepath.Join(zeroFan, "fan1_input"), "0\n")
+
+	telemetry := &cpuTelemetry{hwmonRoot: filepath.Join(root, "hwmon")}
+	rpm, err := telemetry.FanRPM("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rpm != 1450 {
+		t.Fatalf("FanRPM(\"\") = %d, want highest valid reading 1450", rpm)
+	}
+	if rpm, err = telemetry.FanRPM("it8689:fan1"); err != nil || rpm != 1200 {
+		t.Fatalf("FanRPM(it8689:fan1) = %d, %v, want 1200, nil", rpm, err)
+	}
+	if rpm, err = telemetry.FanRPM("nct6798"); err != nil || rpm != 0 {
+		t.Fatalf("FanRPM(nct6798) = %d, %v, want 0, nil", rpm, err)
+	}
+	if _, err := telemetry.FanRPM("it8689:fan9"); !errors.Is(err, errTelemetryUnavailable) {
+		t.Fatalf("FanRPM(it8689:fan9) error = %v, want errTelemetryUnavailable", err)
+	}
+
+	telemetry.hwmonRoot = filepath.Join(root, "missing")
+	if _, err := telemetry.FanRPM(""); !errors.Is(err, errTelemetryUnavailable) {
+		t.Fatalf("FanRPM(\"\") error = %v, want errTelemetryUnavailable", err)
 	}
 }
 

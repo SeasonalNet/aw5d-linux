@@ -43,10 +43,40 @@ Relevant descriptor markers from the dump: `06 01 ff 09 01` (vendor page and usa
 | P2 | Part of the five-page stream; HYTE emits b3=`02`, b4=`04` | No isolated Onyx display effect established; retain the page. |
 | P3 b2–b5 low nibbles | Four decimal **MHz** digits, most significant first | Confirmed on Onyx. The rendered clock is not fan RPM. |
 | P3 b6 low nibble | Orange track; 0–9 notches | Onyx located the control. HYTE maps clock to the track. |
-| P4 b6 | Fan icon animation | Onyx observed `0` stopped and `1` through `4` increasingly fast. Animation is not fan or pump control. |
-| P4 other bytes | Kept in the refresh cycle; HYTE emits b3=`09`, b4=`09`, with b6 fixed at `01` | Other fields and any commit role are unverified on Onyx. Do not interpret these bytes as the visible clock. |
+| P4 b6 | Fan icon animation | The MCU effectively renders six states: `0` static but lit, `1`–`4` progressively faster animation, and `5` static with all glyph blades lit. Higher raw values wrap after `5` and do not increase the animation speed. Animation is not fan or pump control. |
+| P4 other bytes | Kept in the refresh cycle; HYTE emits b3=`09`, b4=`09`; the daemon defaults b6 to `01` | Other fields and any commit role are unverified on Onyx. Do not interpret these bytes as the visible clock. |
 
-The notch counts are wire values, not percentages. The public mapping selects them on the host from temperature, load and clock; matching every OEM threshold was not verified on Onyx. OEM static analysis also found candidate fan animation bucket thresholds at 1350, 1900 and 2450 RPM (positive values step through 1–4; zero maps to 0). Onyx verified the resulting animation states, not the RPM-to-bucket thresholds themselves.
+The notch counts are wire values, not percentages. The public mapping selects them on the host from temperature, load and clock; matching every OEM threshold was not verified on Onyx. HYTE Nexus does not map fan RPM for this glyph and always writes state `1`. This daemon therefore uses its own explicit six-state display map: `≤0` RPM → `0`, `1–599` → `1`, `600–1199` → `2`, `1200–1799` → `3`, `1800–2399` → `4`, and `≥2400` → `5`. These evenly spaced host-side visualization bands are not an OEM fan curve.
+
+### Fan icon probe
+
+The Go daemon now has a display-only probe for characterizing Page 4 byte 6 without adding fan or pump control. With fixed telemetry overrides, run:
+
+```sh
+./aw5d --fan-icon-probe --temperature 46 --load 46 --clock-mhz 2468 --log-level info
+```
+
+The probe uses descriptor-based discovery, sends the normal five pages in order, and tests b6 values from `0` through `4` by default. Set `--fan-icon-probe-max N` to extend the scan through any byte value up to `255`; for example, `--fan-icon-probe-max 15` checks the full low-nibble range plus the next high-nibble values. It waits one configured cycle (`1.05` seconds by default) between complete cycles. The selected report length applies to every cycle, so repeat with `--report-length 65` only when comparing the alternate path. To hold one state for repeated observation, use for example:
+
+```sh
+./aw5d --once --fan-icon-state 3 --temperature 46 --load 46 --clock-mhz 2468
+```
+
+Record the exact report length, access path, and observed result for each state:
+
+| b6 value | Glyph state/rate | Repeatable after reconnect? | Notes |
+|---:|---|---|---|
+| 0 | static, lit | not recorded | Effective state 0 |
+| 1 | animated, slowest moving state | not recorded | Effective state 1 |
+| 2 | animated | not recorded | Faster than state 1 |
+| 3 | animated | not recorded | Faster than state 2 |
+| 4 | animated, fastest moving state | not recorded | Faster than state 3 |
+| 5 | static, all glyph blades lit | not recorded | Effective maximum; does not continue increasing speed |
+| 6+ | wraps to an effective state in `0`–`5` | not recorded | Higher raw values do not produce higher effective speeds |
+
+The MCU renders the effective state as the raw value wrapped after `5` (equivalent to a six-state cycle): `0` is static but lit, `1`–`4` progressively increase glyph animation speed, and `5` is static with every glyph blade lit. Values above `5` therefore repeat these renderings after wraparound; they do not represent higher fan speeds. This probe does not read RPM and does not change physical fan settings.
+
+Normal daemon cycles derive the icon state from host fan RPM telemetry: each cycle reads the highest `fan*_input` tachometer value across all hwmon sensors by default, and `fanIconForRPM` maps `≤0` RPM → state `0`, `1–599` → `1`, `600–1199` → `2`, `1200–1799` → `3`, `1800–2399` → `4`, and `≥2400` → `5`. State `5` is used as a saturated maximum-speed indication even though the glyph itself is static with all blades lit. `--fan-sensor CHIP:fanN` selects one channel by stable hwmon chip name, while `--fan-sensor CHIP` selects the highest channel on that chip; this avoids depending on unstable `hwmonN` directory numbering. `--fan-rpm N` supplies a fixed RPM for testing, while `--fan-icon-fixed --fan-icon-state N` bypasses RPM telemetry and holds a raw state. The bands are an aw5d-linux visualization policy rather than a discovered OEM mapping. A missing or invalid tachometer source logs a warning and falls back to state `0`, so temperature/load/clock still refresh while the fan glyph remains static and lit as an unknown/stopped indication.
 
 ## 4. Bench fixture and observed results
 
@@ -97,12 +127,23 @@ Running the same command as an ordinary user before installing the udev rule fai
 
 The Go port was validated the same way on December 12: `sudo ./aw5d --once --temperature 46 --load 46 --clock-mhz 2468 --log-level debug` discovered the display, logged the connection, and rendered **46 °C**, **46%**, and **2468 MHz** with matching gauges. As an ordinary user it failed with `ERROR: permission denied`, as expected.
 
+On December 13, the new probe was exercised on Onyx with the user service stopped:
+
+```sh
+./aw5d --fan-icon-probe --fan-icon-probe-max 15 \
+  --temperature 46 --load 46 --clock-mhz 2468
+```
+
+The direct ordinary-user invocation selected `/dev/hidraw8`, used 64-byte Feature reports, and completed states `0` through `15`. Follow-up testing established the effective six-state rendering: `0` is static but lit, `1`–`4` progressively animate faster, and `5` is static with all blades lit. Raw values above `5` wrap back through those same effective renderings; they do not increase the glyph speed.
+
 ## 6. Next validation pass
 
-1. **Pin down temperature and load.** Hold the other four pages fixed; independently change one low nibble at a time at P0 b3/b4 and P1 b3/b4. Record temperature and percentage after each change. Repeat with high-nibble-only changes.
-2. **Confirm the reference gauge mapping.** Sweep each track independently with the digits fixed. Record the visible track and bounds; verify host scaling separately from the count on the wire. The December 12 observations provide one confirmed point: 46 °C/load and 2468 MHz rendered 3/4/4 visible bars.
-3. **Check installed and unattended behavior.** Confirm non-root access through the packaged udev rule, then record behavior after writes stop and across cold boot, suspend/resume, USB reset, and unplug/replug. Verify rediscovery if the `hidraw` number changes.
-4. **Soak test live telemetry.** Run the service for several hours and compare displayed temperature, load, and clock with their source readings.
+1. **Probe the fan icon states.** Run `--fan-icon-probe` with fixed telemetry on the descriptor-selected display node using 64-byte reports; extend with `--fan-icon-probe-max 15` or another bounded value, then repeat with 65-byte reports if needed. Record whether b6 values 0–4 are stopped, static, or distinct animation rates, and whether values above 4 draw anything. Repeat after reconnect.
+2. **Validate the local RPM visualization.** Compare the six-state host map around 0, 600, 1200, 1800, and 2400 RPM against a machine with an accessible tachometer. Adjust the display bands only if real observations make the visualization misleading. This project must not control the fan or pump.
+3. **Pin down temperature and load.** Hold the other four pages fixed; independently change one low nibble at a time at P0 b3/b4 and P1 b3/b4. Record temperature and percentage after each change. Repeat with high-nibble-only changes.
+4. **Confirm the reference gauge mapping.** Sweep each track independently with the digits fixed. Record the visible track and bounds; verify host scaling separately from the count on the wire. The December 12 observations provide one confirmed point: 46 °C/load and 2468 MHz rendered 3/4/4 visible bars.
+5. **Check installed and unattended behavior.** Confirm non-root access through the packaged udev rule, then record behavior after writes stop and across cold boot, suspend/resume, USB reset, and unplug/replug. Verify rediscovery if the `hidraw` number changes.
+6. **Soak test live telemetry.** Run the service for several hours and compare displayed temperature, load, and clock with their source readings.
 
 A first Fedora userspace service can use a narrowly scoped udev permission, validate the descriptor at runtime, and reconnect after USB removal/reset. Use `hwmon` for temperature, a `/proc/stat` delta for CPU load, and `cpufreq` for clock. Leave unverified fields at known fixture/reference values until tested; optional fan RPM would only be used to drive the icon. This protocol was exercised as **display telemetry only**. It does not establish pump, cooling, or fan speed control.
 

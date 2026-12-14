@@ -12,6 +12,10 @@ const (
 	defaultReportLength = 64
 	defaultCycle        = 1050 * time.Millisecond
 	interFrameDelay     = 15 * time.Millisecond
+
+	defaultFanIconState    = 1
+	defaultFanIconProbeMax = 4
+	maxFanIconValue        = 255
 )
 
 type transport interface {
@@ -60,9 +64,51 @@ func intPow10(power int) int {
 	return result
 }
 
+// fanIconForRPM maps fan RPM to the display's six effective glyph states.
+// State 0 means stopped, states 1-4 animate progressively faster, and state 5
+// is the saturated maximum-speed indication. The evenly spaced 600 RPM bands
+// are our display mapping, not an OEM control curve.
+func fanIconForRPM(rpm int) int {
+	switch {
+	case rpm <= 0:
+		return 0
+	case rpm < 600:
+		return 1
+	case rpm < 1200:
+		return 2
+	case rpm < 1800:
+		return 3
+	case rpm < 2400:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func validateFanIconState(state int) error {
+	if state < 0 || state > maxFanIconValue {
+		return fmt.Errorf("fan icon state must be between 0 and %d", maxFanIconValue)
+	}
+	return nil
+}
+
+func validateFanIconProbeMax(maxState int) error {
+	if maxState < 0 || maxState > maxFanIconValue {
+		return fmt.Errorf("fan icon probe maximum must be between 0 and %d", maxFanIconValue)
+	}
+	return nil
+}
+
 func buildCycle(tempC, loadPct, clockMHz, reportLength int) ([][]byte, error) {
+	return buildCycleWithFanIconState(tempC, loadPct, clockMHz, reportLength, defaultFanIconState)
+}
+
+func buildCycleWithFanIconState(tempC, loadPct, clockMHz, reportLength, fanIconState int) ([][]byte, error) {
 	if reportLength != 64 && reportLength != 65 {
 		return nil, errors.New("report length must be 64 or 65 bytes")
+	}
+	if err := validateFanIconState(fanIconState); err != nil {
+		return nil, err
 	}
 	frames := make([][]byte, 5)
 	for page := range frames {
@@ -87,7 +133,7 @@ func buildCycle(tempC, loadPct, clockMHz, reportLength int) ([][]byte, error) {
 
 	frames[4][3] = 0x09
 	frames[4][4] = 0x09
-	frames[4][6] = 0x01
+	frames[4][6] = byte(fanIconState)
 	return frames, nil
 }
 
