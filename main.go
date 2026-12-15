@@ -67,6 +67,7 @@ func parseConfig(arguments []string, output io.Writer) (config, error) {
 	flags.SetOutput(output)
 	flags.Usage = func() {
 		fmt.Fprintln(output, "Usage: aw5d [options]")
+		fmt.Fprintln(output, "       aw5d doctor [options]")
 		fmt.Fprintln(output, "Linux userspace telemetry service for the AW5D Levelplay display (3402:0406).")
 		flags.PrintDefaults()
 	}
@@ -143,6 +144,10 @@ func parseConfig(arguments []string, output io.Writer) (config, error) {
 }
 
 func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int {
+	if len(arguments) != 0 && arguments[0] == "doctor" {
+		return runDoctorCommand(ctx, arguments[1:], stdout, stderr)
+	}
+
 	configuration, err := parseConfig(arguments, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {

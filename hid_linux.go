@@ -16,6 +16,14 @@ type hidFeatureTransport struct {
 	fd           int
 }
 
+func checkHIDAccess(path string) error {
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	return syscall.Close(fd)
+}
+
 func openHIDFeatureTransport(path string, reportLength int) (transport, error) {
 	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
 	if err != nil {

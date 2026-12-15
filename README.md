@@ -94,6 +94,30 @@ Release binaries expose their SemVer, source commit, target OS and architecture,
 
 Local builds report `devel` and `unknown` for values that are supplied only by the release build.
 
+## Diagnose an installation
+
+Run the read-only doctor command as the same user that runs the service. For a rootless installation, this is normally the logged-in user:
+
+```sh
+aw5d doctor
+```
+
+For a system installation, run it as the locked `aw5d` service account so the device-access result exercises the daemon's actual permissions:
+
+```sh
+sudo -u aw5d /usr/local/bin/aw5d doctor
+```
+
+`doctor` checks both the user and system service scopes regardless of which installation mode is present. A specific descriptor-validated node or fan tachometer can be required when troubleshooting:
+
+```sh
+aw5d doctor --device /dev/hidraw8 --fan-sensor it8689:fan1
+```
+
+The report includes build provenance, the installed/enabled/running state of both `aw5d.service` scopes, descriptor-based AW5D discovery, read/write permission on the matching hidraw node, and live temperature, CPU load, average clock, and fan RPM readings. The load check takes two `/proc/stat` samples 250 ms apart. Missing default fan telemetry is a warning because normal service operation falls back to fan-icon state `0`; a missing explicitly selected fan sensor is a failure.
+
+`doctor` is diagnostic only: it does not start or restart a service, change configuration or permissions, issue a HID ioctl, or send a Feature report to the display. It exits `0` when there are no failures, `1` when a diagnostic check fails, and `2` for invalid command usage. A missing service unit is a warning because direct checkout use is supported.
+
 ## Install on Fedora
 
 `install.sh` is self-contained: it embeds the udev rule and unit files, so it
@@ -215,6 +239,7 @@ sudo sh uninstall.sh --full
 ## Options
 
 ```text
+doctor [options]       Diagnose service, device access, and Linux telemetry
 --once                 Send one five-page cycle and exit
 --version              Print build provenance and exit
 --fan-icon-probe       Send fan icon states 0 through the probe maximum and exit
@@ -242,7 +267,7 @@ The service closes and rediscovers the device after write failures, USB reset, r
 GOTELEMETRY=off go test ./...
 ```
 
-The tests cover descriptor selection, discovery, complete golden reports, clamping, round-to-even gauge scaling, fan-icon state encoding and probing, RPM-to-icon bucket boundaries, page order, `/proc/stat` parsing, fixture-backed telemetry reads including fan tachometer selection, command-line validation, cancellation, write failure recovery, and bounded reconnect backoff.
+The tests cover descriptor selection, discovery, complete golden reports, clamping, round-to-even gauge scaling, fan-icon state encoding and probing, RPM-to-icon bucket boundaries, page order, `/proc/stat` parsing, fixture-backed telemetry reads including fan tachometer selection, doctor service/device/telemetry outcomes and exit codes, command-line validation, cancellation, write failure recovery, and bounded reconnect backoff.
 
 ## Remaining hardware validation
 

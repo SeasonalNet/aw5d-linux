@@ -53,15 +53,21 @@ func newCPUTelemetry() *cpuTelemetry {
 // it uses the highest valid fan*_input across hwmon. A selector can be a hwmon
 // chip name (for example "it8689") or chip/channel ("it8689:fan2").
 func (telemetry *cpuTelemetry) FanRPM(selector string) (int, error) {
+	value, _, err := telemetry.fanRPMWithSource(selector)
+	return value, err
+}
+
+func (telemetry *cpuTelemetry) fanRPMWithSource(selector string) (int, string, error) {
 	chipSelector, channelSelector, err := parseFanSelector(selector)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	roots := []string{telemetry.hwmonRoot}
 	if telemetry.fanRoot != "" && telemetry.fanRoot != telemetry.hwmonRoot {
 		roots = append(roots, telemetry.fanRoot)
 	}
 	highest := 0
+	highestSource := ""
 	found := false
 	seen := map[string]bool{}
 	for _, root := range roots {
@@ -74,6 +80,10 @@ func (telemetry *cpuTelemetry) FanRPM(selector string) (int, error) {
 			name, nameErr := readTrimmed(filepath.Join(hwmon, "name"))
 			if chipSelector != "" && (nameErr != nil || name != chipSelector) {
 				continue
+			}
+			sourceName := name
+			if sourceName == "" {
+				sourceName = filepath.Base(hwmon)
 			}
 			inputs, _ := filepath.Glob(filepath.Join(hwmon, "fan*_input"))
 			for _, input := range inputs {
@@ -89,20 +99,21 @@ func (telemetry *cpuTelemetry) FanRPM(selector string) (int, error) {
 				if err != nil || value < 0 {
 					continue
 				}
-				found = true
-				if value > highest {
+				if !found || value > highest {
 					highest = value
+					highestSource = sourceName + ":" + channel
 				}
+				found = true
 			}
 		}
 	}
 	if !found {
 		if selector != "" {
-			return 0, fmt.Errorf("fan tachometer %q not found in hwmon: %w", selector, errTelemetryUnavailable)
+			return 0, "", fmt.Errorf("fan tachometer %q not found in hwmon: %w", selector, errTelemetryUnavailable)
 		}
-		return 0, fmt.Errorf("no fan tachometer sensor found in hwmon: %w", errTelemetryUnavailable)
+		return 0, "", fmt.Errorf("no fan tachometer sensor found in hwmon: %w", errTelemetryUnavailable)
 	}
-	return highest, nil
+	return highest, highestSource, nil
 }
 
 func parseFanSelector(selector string) (string, string, error) {
@@ -127,8 +138,14 @@ func parseFanSelector(selector string) (string, string, error) {
 }
 
 func (telemetry *cpuTelemetry) Temperature() (int, error) {
+	value, _, err := telemetry.temperatureWithSource()
+	return value, err
+}
+
+func (telemetry *cpuTelemetry) temperatureWithSource() (int, string, error) {
 	hwmons, _ := filepath.Glob(filepath.Join(telemetry.hwmonRoot, "hwmon*"))
 	var highestMilli int64
+	highestSource := ""
 	found := false
 	for _, hwmon := range hwmons {
 		name, err := readTrimmed(filepath.Join(hwmon, "name"))
@@ -147,14 +164,15 @@ func (telemetry *cpuTelemetry) Temperature() (int, error) {
 			}
 			if !found || value > highestMilli {
 				highestMilli = value
+				highestSource = name + ":" + strings.TrimSuffix(filepath.Base(input), "_input")
 				found = true
 			}
 		}
 	}
 	if !found {
-		return 0, fmt.Errorf("no supported CPU temperature sensor found in hwmon: %w", errTelemetryUnavailable)
+		return 0, "", fmt.Errorf("no supported CPU temperature sensor found in hwmon: %w", errTelemetryUnavailable)
 	}
-	return int(math.RoundToEven(float64(highestMilli) / 1000)), nil
+	return int(math.RoundToEven(float64(highestMilli) / 1000)), highestSource, nil
 }
 
 func parseProcStat(line string) (cpuStat, error) {
@@ -209,6 +227,11 @@ func (telemetry *cpuTelemetry) Load() (int, error) {
 }
 
 func (telemetry *cpuTelemetry) ClockMHz() (int, error) {
+	value, _, err := telemetry.clockMHzWithSource()
+	return value, err
+}
+
+func (telemetry *cpuTelemetry) clockMHzWithSource() (int, string, error) {
 	paths, _ := filepath.Glob(filepath.Join(telemetry.cpuRoot, "cpu[0-9]*", "cpufreq", "scaling_cur_freq"))
 	values := make([]float64, 0, len(paths))
 	for _, path := range paths {
@@ -221,7 +244,9 @@ func (telemetry *cpuTelemetry) ClockMHz() (int, error) {
 			values = append(values, value/1000)
 		}
 	}
+	source := "cpufreq/scaling_cur_freq"
 	if len(values) == 0 {
+		source = "/proc/cpuinfo"
 		contents, err := os.ReadFile(telemetry.procCPUInfo)
 		if err == nil {
 			for _, line := range strings.Split(string(contents), "\n") {
@@ -240,13 +265,13 @@ func (telemetry *cpuTelemetry) ClockMHz() (int, error) {
 		}
 	}
 	if len(values) == 0 {
-		return 0, fmt.Errorf("no CPU frequency source found: %w", errTelemetryUnavailable)
+		return 0, "", fmt.Errorf("no CPU frequency source found: %w", errTelemetryUnavailable)
 	}
 	var total float64
 	for _, value := range values {
 		total += value
 	}
-	return int(math.RoundToEven(total / float64(len(values)))), nil
+	return int(math.RoundToEven(total / float64(len(values)))), source, nil
 }
 
 func readTrimmed(path string) (string, error) {

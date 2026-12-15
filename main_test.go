@@ -79,7 +79,7 @@ func TestParseConfigHelp(t *testing.T) {
 	if err != flag.ErrHelp {
 		t.Fatalf("parseConfig(--help) error = %v, want flag.ErrHelp", err)
 	}
-	if !bytes.Contains(output.Bytes(), []byte("-report-length")) || !bytes.Contains(output.Bytes(), []byte("-fan-icon-probe")) || !bytes.Contains(output.Bytes(), []byte("-fan-icon-probe-max")) || !bytes.Contains(output.Bytes(), []byte("-fan-icon-fixed")) || !bytes.Contains(output.Bytes(), []byte("-fan-rpm")) || !bytes.Contains(output.Bytes(), []byte("-fan-sensor")) {
-		t.Fatalf("help output does not include fan icon options: %s", output.String())
+	if !bytes.Contains(output.Bytes(), []byte("aw5d doctor")) || !bytes.Contains(output.Bytes(), []byte("-report-length")) || !bytes.Contains(output.Bytes(), []byte("-fan-icon-probe")) || !bytes.Contains(output.Bytes(), []byte("-fan-icon-probe-max")) || !bytes.Contains(output.Bytes(), []byte("-fan-icon-fixed")) || !bytes.Contains(output.Bytes(), []byte("-fan-rpm")) || !bytes.Contains(output.Bytes(), []byte("-fan-sensor")) {
+		t.Fatalf("help output does not include doctor and fan icon options: %s", output.String())
 	}
 }

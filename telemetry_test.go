@@ -56,12 +56,12 @@ func TestCPUTelemetryReadsHwmonLoadAndFrequency(t *testing.T) {
 		procStat:    procStat,
 		procCPUInfo: filepath.Join(root, "missing-cpuinfo"),
 	}
-	temperature, err := telemetry.Temperature()
+	temperature, temperatureSource, err := telemetry.temperatureWithSource()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if temperature != 48 {
-		t.Fatalf("Temperature() = %d, want round-to-even 48", temperature)
+	if temperature != 48 || temperatureSource != "coretemp:temp2" {
+		t.Fatalf("temperatureWithSource() = %d, %q, want round-to-even 48 from coretemp:temp2", temperature, temperatureSource)
 	}
 	load, err := telemetry.Load()
 	if err != nil {
@@ -78,12 +78,12 @@ func TestCPUTelemetryReadsHwmonLoadAndFrequency(t *testing.T) {
 	if load != 30 {
 		t.Fatalf("second Load() = %d, want 30", load)
 	}
-	clock, err := telemetry.ClockMHz()
+	clock, clockSource, err := telemetry.clockMHzWithSource()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if clock != 2468 {
-		t.Fatalf("ClockMHz() = %d, want round-to-even 2468", clock)
+	if clock != 2468 || clockSource != "cpufreq/scaling_cur_freq" {
+		t.Fatalf("clockMHzWithSource() = %d, %q, want round-to-even 2468 from cpufreq", clock, clockSource)
 	}
 }
 
@@ -106,12 +106,12 @@ func TestCPUTelemetryFanRPM(t *testing.T) {
 	writeFile(t, filepath.Join(zeroFan, "fan1_input"), "0\n")
 
 	telemetry := &cpuTelemetry{hwmonRoot: filepath.Join(root, "hwmon")}
-	rpm, err := telemetry.FanRPM("")
+	rpm, source, err := telemetry.fanRPMWithSource("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rpm != 1450 {
-		t.Fatalf("FanRPM(\"\") = %d, want highest valid reading 1450", rpm)
+	if rpm != 1450 || source != "it8689:fan2" {
+		t.Fatalf("fanRPMWithSource(\"\") = %d, %q, want highest valid reading 1450 from it8689:fan2", rpm, source)
 	}
 	if rpm, err = telemetry.FanRPM("it8689:fan1"); err != nil || rpm != 1200 {
 		t.Fatalf("FanRPM(it8689:fan1) = %d, %v, want 1200, nil", rpm, err)
@@ -149,12 +149,12 @@ func TestCPUTelemetryFallbacksAndUnavailableSources(t *testing.T) {
 	if _, err := telemetry.Temperature(); err == nil {
 		t.Fatal("Temperature() accepted an unsupported hwmon driver")
 	}
-	clock, err := telemetry.ClockMHz()
+	clock, source, err := telemetry.clockMHzWithSource()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if clock != 1501 {
-		t.Fatalf("ClockMHz() = %d, want 1501", clock)
+	if clock != 1501 || source != "/proc/cpuinfo" {
+		t.Fatalf("clockMHzWithSource() = %d, %q, want 1501 from /proc/cpuinfo", clock, source)
 	}
 	writeFile(t, cpuInfo, "processor : 0\n")
 	if _, err := telemetry.ClockMHz(); err == nil {
